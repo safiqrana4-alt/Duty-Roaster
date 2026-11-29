@@ -8,15 +8,15 @@ const firebaseConfig = {
   appId: "1:142416343397:web:202d63a1fcff38e225b18c"
 };
 
-const defaultMembers = ["শফিক", "হাসান"];
-const removedMembers = new Set(["আশিক", "নেওয়াজ"]);
+const defaultMembers = ["শফিক", "আশিক", "হাসান"];
+const removedMembers = new Set(["নেওয়াজ"]);
 const days = ["রবিবার", "সোমবার", "মঙ্গলবার", "বুধবার", "বৃহস্পতিবার", "শুক্রবার", "শনিবার"];
 const STORAGE_KEYS = { theme: "es_theme" };
 const DUTY_PAST_DAYS = 7;
 const DUTY_FUTURE_DAYS = 52;
 const DUTY_DISPLAY_DAYS = 90;
 const ROSTER_YEAR = 2026;
-const DUTY_RULE_VERSION = 10;
+const DUTY_RULE_VERSION = 14;
 
 const holidays = {
   "2026-07-04": { className: "holiday-national", label: "জাতীয় ছুটি" },
@@ -71,7 +71,8 @@ function setupRealtimeListeners() {
   dbRef("members").on("value", snap => {
     const data = snap.val();
     const currentMembers = Array.isArray(data) ? data : defaultMembers;
-    members = currentMembers.filter(member => !removedMembers.has(member));
+    members = [...new Set([...defaultMembers, ...currentMembers])]
+      .filter(member => !removedMembers.has(member));
     if (!members.length) members = defaultMembers.slice();
     loaded.members = true;
     rebuildIfRequired();
@@ -413,8 +414,8 @@ function buildDutyData() {
   const planningStart = addDays(new Date(`${visibleStart}T00:00:00`), -35);
 
   const base = new Date("2026-07-07T00:00:00");
-  const baseIndex = members.indexOf("হাসান") >= 0
-    ? members.indexOf("হাসান")
+  const baseIndex = members.indexOf("শফিক") >= 0
+    ? members.indexOf("শফিক")
     : 0;
   const dutyCounts = Object.fromEntries(members.map(member => [member, 0]));
   const fridayCounts = Object.fromEntries(members.map(member => [member, 0]));
@@ -458,6 +459,23 @@ function buildDutyData() {
       excluded = members.filter(member => !minimumDutyMembers.includes(member));
     }
 
+    // আজ রবিবার হলে শফিকের ডিউটি নিশ্চিত করতে আগের দিনের রোটেশন থেকে তাকে বাদ দিন।
+    const isTodaySunday = dateStr === todayISO() && date.getDay() === 0;
+    if (isTodaySunday && dateStr !== visibleStart) {
+      const previousDate = formatDate(addDays(date, -1));
+      const previousEntry = completeSchedule.find(item => item.date === previousDate);
+      if (previousEntry?.duty === "শফিক") {
+        previousEntry.duty = getBalancedDutyMember(
+          previousDate,
+          dutyIndex,
+          null,
+          ["শফিক"],
+          dutyCounts,
+          weeklyCounts
+        );
+      }
+    }
+
     if (date.getDay() === 5) {
       // শুক্রবারে ১ম, ২য়, ৩য় সদস্য—তারপর একই রোটেশন।
       // নির্ধারিত সদস্য ছুটিতে না থাকলে অন্য কোনো নিয়মে তাকে বদলানো যাবে না।
@@ -485,14 +503,37 @@ function buildDutyData() {
       }
     }
 
-    const duty = fridayDutyMember || getBalancedDutyMember(
-      dateStr,
-      dutyIndex,
-      previousDuty,
-      excluded,
-      dutyCounts,
-      weeklyCounts
-    );
+    let duty = fridayDutyMember || (isTodaySunday && available.includes("শফিক")
+      ? "শফিক"
+      : getBalancedDutyMember(
+        dateStr,
+        dutyIndex,
+        previousDuty,
+        excluded,
+        dutyCounts,
+        weeklyCounts
+      ));
+
+    const rotationStart = new Date("2026-11-29T00:00:00");
+    if (date >= rotationStart) {
+      const rotation = ["শফিক", "আশিক", "হাসান"];
+      const dayOffset = Math.round(
+        (date.getTime() - rotationStart.getTime()) / 86400000
+      );
+      const intendedMember = rotation[dayOffset % rotation.length];
+      const rotationIndex = rotation.indexOf(intendedMember);
+      const availableRotationMembers = rotation.filter(member =>
+        available.includes(member)
+      );
+
+      duty = availableRotationMembers.includes(intendedMember)
+        ? intendedMember
+        : availableRotationMembers[0] || getNextAvailableMember(
+          dateStr,
+          rotationIndex,
+          previousDuty
+        );
+    }
 
     completeSchedule.push({ date: dateStr, duty });
     weeklyCounts[duty] = (weeklyCounts[duty] || 0) + 1;
