@@ -16,7 +16,7 @@ const DUTY_PAST_DAYS = 7;
 const DUTY_FUTURE_DAYS = 52;
 const DUTY_DISPLAY_DAYS = 90;
 const ROSTER_YEAR = 2026;
-const DUTY_RULE_VERSION = 14;
+const DUTY_RULE_VERSION = 19;
 
 const holidays = {
   "2026-07-04": { className: "holiday-national", label: "জাতীয় ছুটি" },
@@ -189,13 +189,17 @@ function hasValidDutyRules() {
   }
 
   let previousFridayDuty = null;
+  const previousFridayByShift = {};
   for (const item of sorted) {
     const date = new Date(`${item.date}T00:00:00`);
     if (date.getDay() !== 5) continue;
 
-    // পরপর দুই শুক্রবারে একই ব্যক্তি ডিউটি পাবেন না।
-    if (item.duty === previousFridayDuty) return false;
+    const shift = getShiftForDate(date);
+    // পরপর দুই শুক্রবারে এবং একই শিফটের পরপর শুক্রবারে একই ব্যক্তি নয়।
+    if (item.duty === previousFridayDuty ||
+        item.duty === previousFridayByShift[shift]) return false;
     previousFridayDuty = item.duty;
+    previousFridayByShift[shift] = item.duty;
   }
 
   return true;
@@ -459,42 +463,27 @@ function buildDutyData() {
       excluded = members.filter(member => !minimumDutyMembers.includes(member));
     }
 
-    // আজ রবিবার হলে শফিকের ডিউটি নিশ্চিত করতে আগের দিনের রোটেশন থেকে তাকে বাদ দিন।
-    const isTodaySunday = dateStr === todayISO() && date.getDay() === 0;
-    if (isTodaySunday && dateStr !== visibleStart) {
-      const previousDate = formatDate(addDays(date, -1));
-      const previousEntry = completeSchedule.find(item => item.date === previousDate);
-      if (previousEntry?.duty === "শফিক") {
-        previousEntry.duty = getBalancedDutyMember(
-          previousDate,
-          dutyIndex,
-          null,
-          ["শফিক"],
-          dutyCounts,
-          weeklyCounts
-        );
-      }
-    }
-
     if (date.getDay() === 5) {
       // শুক্রবারে ১ম, ২য়, ৩য় সদস্য—তারপর একই রোটেশন।
       // নির্ধারিত সদস্য ছুটিতে না থাকলে অন্য কোনো নিয়মে তাকে বদলানো যাবে না।
       const rotationMember = getFridayRotationMember(date);
       const available = getAvailableMembers(dateStr);
+      const sameShiftPreviousFriday = previousFridayByShift[shift] || null;
 
       if (rotationMember && available.includes(rotationMember) &&
           rotationMember !== previousDuty &&
-          rotationMember !== previousFridayDuty) {
+          rotationMember !== previousFridayDuty &&
+          rotationMember !== sameShiftPreviousFriday) {
         // নির্ধারিত rotation বজায় থাকবে, তবে আগের শুক্রবারের সদস্য পুনরায় নয়।
         fridayDutyMember = rotationMember;
       } else if (available.length) {
-        // ছুটি, পরপর ডিউটি বা আগের শুক্রবারের সংঘাতে বিকল্প সদস্য নেওয়া হবে।
+        // ছুটি, পরপর ডিউটি বা একই শিফটের আগের শুক্রবারের সংঘাতে বিকল্প সদস্য নেওয়া হবে।
         fridayDutyMember = getFridayFallback(
           dateStr,
           previousDuty,
           rotationMember,
           [previousFridayDuty],
-          null
+          sameShiftPreviousFriday
         );
       }
 
@@ -503,18 +492,16 @@ function buildDutyData() {
       }
     }
 
-    let duty = fridayDutyMember || (isTodaySunday && available.includes("শফিক")
-      ? "শফিক"
-      : getBalancedDutyMember(
-        dateStr,
-        dutyIndex,
-        previousDuty,
-        excluded,
-        dutyCounts,
-        weeklyCounts
-      ));
+    let duty = fridayDutyMember || getBalancedDutyMember(
+      dateStr,
+      dutyIndex,
+      previousDuty,
+      excluded,
+      dutyCounts,
+      weeklyCounts
+    );
 
-    const rotationStart = new Date("2026-11-29T00:00:00");
+    const rotationStart = new Date("2026-11-28T00:00:00");
     if (date >= rotationStart) {
       const rotation = ["শফিক", "আশিক", "হাসান"];
       const dayOffset = Math.round(
@@ -533,6 +520,39 @@ function buildDutyData() {
           rotationIndex,
           previousDuty
         );
+    }
+
+    if (dateStr === todayISO() && date < rotationStart) {
+      duty = "আশিক";
+
+      const previousDate = formatDate(addDays(date, -1));
+      const previousEntry = completeSchedule.find(item => item.date === previousDate);
+      if (previousEntry?.duty === "আশিক") {
+        const dayBeforePrevious = formatDate(addDays(date, -2));
+        const earlierDuty = completeSchedule.find(
+          item => item.date === dayBeforePrevious
+        )?.duty;
+        const replacement = getAvailableMembers(previousDate).find(member =>
+          member !== "আশিক" && member !== earlierDuty
+        );
+        if (replacement) previousEntry.duty = replacement;
+      }
+    }
+
+    // তারিখভিত্তিক override-ও যেন A/B/C শিফটের শুক্রবারের নিয়ম না ভাঙে।
+    if (date.getDay() === 5) {
+      const sameShiftPreviousFriday = previousFridayByShift[shift] || null;
+      const available = getAvailableMembers(dateStr);
+      if (duty === previousDuty || duty === previousFridayDuty ||
+          duty === sameShiftPreviousFriday || !available.includes(duty)) {
+        duty = getFridayFallback(
+          dateStr,
+          previousDuty,
+          null,
+          [previousFridayDuty],
+          sameShiftPreviousFriday
+        );
+      }
     }
 
     completeSchedule.push({ date: dateStr, duty });
